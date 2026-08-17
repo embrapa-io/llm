@@ -3,6 +3,8 @@ services:
   # de 600s do warmup. Causa provável IDÊNTICA à do vLLM (all-reduce custom
   # com GPUs em sockets/domínios PCI distintos — topologia SYS, sem P2P);
   # retestar no hp-gpu02 com NCCL_P2P_DISABLE=1 antes de descartar.
+  # ⚠️ Para testar com o Qwen3.8 é preciso rebasear o Dockerfile.sglang na
+  # imagem lmsysorg/sglang:qwen38-27b (a v0.5.14 é anterior ao modelo).
   # Subir com: docker compose stop vllm && docker compose --profile sglang up -d sglang
   sglang:
     profiles: [sglang]
@@ -28,7 +30,7 @@ services:
       # trava o primeiro coletivo do TP=2 com GPU a 100%.
       - NCCL_P2P_DISABLE=${NCCL_P2P_DISABLE:-1}
       # Exigido pelo SGLang para servir contexto acima do derivado do modelo
-      # (262K no Qwen3.6) — usar junto com o override YaRN do .env.
+      # (262K no Qwen3.8) — usar junto com o override YaRN do .env.
       - SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=${SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN:-0}
     volumes:
       - ${SGLANG_MODEL_PATH:?defina no .env (cp .env.example .env)}:/model:ro
@@ -45,7 +47,7 @@ services:
       --max-running-requests ${SGLANG_MAX_RUNNING_REQUESTS:-8}
       --cuda-graph-max-bs ${SGLANG_CUDA_GRAPH_MAX_BS:-8}
       --mem-fraction-static ${SGLANG_MEM_FRACTION:-0.90}
-      --served-model-name ${SGLANG_SERVED_MODEL_NAME:-qwen3.6-35b-a3b}
+      --served-model-name ${SGLANG_SERVED_MODEL_NAME:-qwen3.8-27b}
       --reasoning-parser ${SGLANG_REASONING_PARSER:-qwen3}
       --tool-call-parser ${SGLANG_TOOL_CALL_PARSER:-qwen3_coder}
       --schedule-policy lpm
@@ -57,7 +59,9 @@ services:
   # Engine padrão desde 10/07/2026 — validado na GTI (03/jul) com Qwen3.6.
   # Usa a mesma porta do sglang (profile) — os dois não podem rodar juntos.
   vllm:
-    image: vllm/vllm-openai:v0.24.0-ubuntu2404
+    # Tag day-0 do Qwen3.8 (12/08/2026) — a estável v0.27.1 (11/08) é ANTERIOR
+    # ao suporte. Migrar para a próxima estável (≥ v0.27.2) quando sair.
+    image: vllm/vllm-openai:qwen38
     runtime: nvidia
     deploy:
       resources:
@@ -82,12 +86,16 @@ services:
     # A imagem já traz ENTRYPOINT que invoca o servidor — fixamos explícito e
     # o command carrega SÓ os argumentos (repetir "vllm serve" duplica a
     # invocação). Quantização FP8 é auto-detectada do config.json do modelo.
+    # O --speculative-config ativa a cabeça MTP embutida no checkpoint do
+    # Qwen3.8 (decode ~2× com aceitação ~0,77 em FP8 — recipe oficial do
+    # vLLM). Conferir aceitação real nas métricas
+    # vllm:spec_decode_num_{accepted,draft}_tokens_total.
     entrypoint: ["vllm", "serve"]
     command: >
       /model
       --host 0.0.0.0
       --port 8000
-      --served-model-name ${SGLANG_SERVED_MODEL_NAME:-qwen3.6-35b-a3b}
+      --served-model-name ${SGLANG_SERVED_MODEL_NAME:-qwen3.8-27b}
       --tensor-parallel-size ${SGLANG_TP_SIZE:-2}
       --max-model-len ${SGLANG_CONTEXT_LENGTH:-262144}
       --max-num-seqs ${SGLANG_MAX_RUNNING_REQUESTS:-8}
@@ -97,6 +105,7 @@ services:
       --enable-auto-tool-choice
       --disable-custom-all-reduce
       --trust-remote-code
+      --speculative-config '{"method":"mtp","num_speculative_tokens":3}'
       ${VLLM_EXTRA_ARGS:-}
     restart: unless-stopped
 

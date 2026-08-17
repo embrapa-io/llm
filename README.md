@@ -33,9 +33,9 @@ distinção produção/desenvolvimento é só de uso e clientela.
 ```
 hp-gpu0X (256 GB RAM, 2× Xeon 6730P)
 ├── GPU 0 (L40S 48 GB) ──┐
-│                         ├── vLLM TP=2: Qwen3.6-35B-A3B-FP8
-├── GPU 1 (L40S 48 GB) ──┘   multimodal (texto+imagem), 262K nativo
-│                             (KV p/ 2,17M tokens ≈ 8,3× 262K cheios;
+│                         ├── vLLM TP=2: Qwen3.8-27B-FP8
+├── GPU 1 (L40S 48 GB) ──┘   multimodal (texto+imagem+vídeo), 262K nativo
+│                             (pesos ~15,5 GiB/GPU; KV a aferir no 1º boot;
 │                              512K/1M via YaRN a validar)
 │
 └── CPU (AMX) ──── Ollama: embeddings (bge-m3, qwen3-embedding, ...)
@@ -54,24 +54,29 @@ processo (diagnóstico de 10/07/2026, idêntico em SGLang e vLLM).
 
 ## Modelo servido nas GPUs
 
-**[Qwen/Qwen3.6-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen3.6-35B-A3B-FP8)**
-(abril/2026, Apache 2.0, ~37 GiB):
+**[Qwen/Qwen3.8-27B-FP8](https://huggingface.co/Qwen/Qwen3.8-27B-FP8)**
+(agosto/2026, Apache 2.0, ~31 GiB):
 
-- **MoE 35B total / 3B ativos** — throughput de modelo pequeno com qualidade
-  de classe 30B+ (SWE-Bench Verified 73,4%, melhor da classe)
-- **Multimodal** (early-fusion VLM): texto + imagem no mesmo modelo
-- **Atenção híbrida GDN** (Gated DeltaNet na maioria das camadas) — KV cache
-  leve, o que torna 512K–1M de contexto viável em 96 GB
+- **Denso 27B, 64 camadas** — único open-weights "local" da família Qwen3.8
+  (o irmão é o 2.4T-A95B); no SWE-bench Pro (61,7) passa o Opus 4.6 Max
+- **VLM nativo**: texto + imagem + **vídeo** no mesmo modelo (OSWorld 84,3)
+- **Atenção híbrida GDN** (48× Gated DeltaNet + 16× full attention) — KV
+  cache leve, o que torna 512K–1M de contexto viável em 96 GB
+- **MTP embutida** (multi-token prediction) — decodificação especulativa sem
+  draft externo (aceitação ~0,77 em FP8; ativada no compose)
 - **FP8 fine-grained oficial da Qwen** — nativo em Ada, qualidade ~idêntica
   ao BF16 com metade da VRAM
 - Contexto **262K nativo**; 512K/1M via YaRN (configurado no `.env`)
-- Thinking per-request (`chat_template_kwargs.enable_thinking`) e tool
-  calling (`qwen3_coder`)
+- Thinking **ligado por default** — desligar por request
+  (`chat_template_kwargs.enable_thinking`) ou calibrar com
+  `reasoning_effort`; tool calling (`qwen3_coder`)
 
-Racional da escolha (julho/2026): nada maior com visão cabe em 96 GB FP8 —
-GLM-4.7/DeepSeek V4/Kimi K2.6 são 100B+; Gemma 4 26B é classe menor; o
-Nemotron-3-Nano (1M nativo) é text-only. O 27B dense da mesma família é a
-alternativa de qualidade-por-token (menor throughput): `Qwen/Qwen3.6-27B-FP8`.
+Racional da troca (agosto/2026, análise completa na nota "Análise — Upgrade
+para Qwen3.8" do Obsidian): salto grande de qualidade sobre o
+Qwen3.6-35B-A3B anterior (+8 a +29 pontos nos benchmarks agênticos vs o
+3.6-27B, irmão de qualidade do 35B-A3B), ao custo de decode mais pesado
+(27B densos vs 3B ativos — o MTP recupera ~2×). Modelo anterior:
+`Qwen/Qwen3.6-35B-A3B-FP8` (rollback = reverter `.env` + `download-model.sh`).
 
 ## Setup de um servidor do zero
 
@@ -89,7 +94,7 @@ cp .env.example .env    # revisar valores
 # 3. Rede externa do compose (compartilhável com outras stacks do host)
 docker network create llm
 
-# 4. Baixar o modelo (~37 GiB)
+# 4. Baixar o modelo (~31 GiB)
 ./download-model.sh
 
 # 5. Subir
@@ -98,7 +103,10 @@ docker compose logs -f vllm     # boot ~100 s (medido em 10/07/2026)
 ```
 
 No boot do vLLM, anotar `GPU KV cache size` (tokens) e `Maximum concurrency`
-— em 10/07/2026: **2.168.929 tokens** e **8,27×** com requests de 262K.
+— referência do modelo anterior (Qwen3.6-35B-A3B, 10/07/2026): 2.168.929
+tokens e 8,27× com requests de 262K. Re-anotar no 1º boot do Qwen3.8 (pesos
+menores → KV maior) e conferir a aceitação do MTP nas métricas
+`vllm:spec_decode_num_{accepted,draft}_tokens_total`.
 
 ## Endpoints
 
@@ -113,9 +121,11 @@ por decisão da ata GTI de 03/07/2026; terminação TLS futura fica no Kong).
 A 11434 segue mapeada por compatibilidade com o padrão do server da GTI.
 
 - Clientes OpenAI usam key dummy (ex.: `sk-local`).
-- Thinking: enviar `"chat_template_kwargs": {"enable_thinking": true|false}`
-  por request; no vLLM o raciocínio volta no campo `reasoning` (no SGLang
-  seria `reasoning_content`) — mesmo comportamento do server da GTI.
+- Thinking: **ligado por default no Qwen3.8** — desligar por request com
+  `"chat_template_kwargs": {"enable_thinking": false}` ou calibrar a
+  profundidade com `reasoning_effort`; no vLLM o raciocínio volta no campo
+  `reasoning` (no SGLang seria `reasoning_content`) — mesmo comportamento do
+  server da GTI.
 - Endpoints de administração do Ollama (`/api/pull`, `/api/delete`, ...) são
   bloqueados no nginx (403) — usar `docker compose exec ollama ollama pull ...`.
 
