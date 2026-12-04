@@ -60,7 +60,7 @@ services:
       --tool-call-parser ${SGLANG_TOOL_CALL_PARSER:-qwen4}
       --kv-cache-dtype ${SGLANG_KV_CACHE_DTYPE:-fp8_e4m3}
       --ple-offload-embedding
-      ${SGLANG_SPECULATIVE_ARGS---speculative-algorithm NEXTN --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4}
+      ${SGLANG_SPECULATIVE_ARGS---speculative-algorithm NEXTN --speculative-num-steps 2 --speculative-eagle-topk 1 --speculative-num-draft-tokens 3}
       --disable-custom-all-reduce
       --schedule-policy lpm
       --trust-remote-code
