@@ -9,8 +9,12 @@ services:
   # Ada (sm_89) está fora da matriz verificada do cookbook: sem
   # --qsa-indexer-dtype fp8_e4m3 (exige SM90+) e sem KV NVFP4 (Blackwell).
   sglang:
-    # Tag day-0 do Qwen4 — fixar pelo digest depois do primeiro boot provado.
-    image: ${SGLANG_IMAGE:-lmsysorg/sglang:qwen4}
+    # Tag day-0 do Qwen4 com o ajuste do decode QSA para Ada (Dockerfile.sglang). Fixar pelo digest depois do
+    # primeiro boot provado.
+    build:
+      context: .
+      dockerfile: Dockerfile.sglang
+    image: embrapa-io/sglang:qwen4-ada
     runtime: nvidia
     deploy:
       resources:

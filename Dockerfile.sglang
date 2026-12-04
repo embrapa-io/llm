@@ -1,0 +1,20 @@
+# Imagem do SGLang para as L40S (Ada, sm_89) com o Qwen4. A imagem day-0 `lmsysorg/sglang:qwen4` decodifica a atenção
+# esparsa (QSA) com o flash-attention CuTe (FA4) quando o pacote flash_attn (FA2) não está instalado, e esse kernel não
+# compila em sm_89 ("unable to compute crd2idx", caminho pack_gqa; visto no hp-gpu01 em 04/12/2026, com qualquer
+# --attention-backend, com e sem MTP). O próprio backend tem um decode em Triton puro (sparse_gqa_packed_decode_triton),
+# usado só em ROCm; este ajuste o usa também em GPU NVIDIA anterior ao Hopper. A correção do resultado é conferida pela
+# agulha do teste de fumaça. O build falha se o trecho mudar numa imagem nova: nada de ajuste às cegas.
+# Remover quando o upstream der caminho para Ada (ou instalar o flash_attn FA2, que suporta sm_89).
+FROM lmsysorg/sglang:qwen4
+
+RUN python3 - <<'PY'
+import pathlib
+p = pathlib.Path("/sgl-workspace/sglang/python/sglang/srt/layers/attention/qwen_sparse_attn_backend.py")
+s = p.read_text()
+old = "        if is_hip():\n            relative_indices = torch.arange("
+new = ("        if is_hip() or torch.cuda.get_device_capability()[0] < 9:  # embrapa-io/llm: Ada sem FA2\n"
+       "            relative_indices = torch.arange(")
+assert s.count(old) == 1, "trecho do decode QSA mudou: rever o Dockerfile.sglang"
+p.write_text(s.replace(old, new))
+print("QSA: decode Triton liberado para sm < 90")
+PY
