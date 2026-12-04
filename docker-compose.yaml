@@ -1,19 +1,16 @@
 services:
-  # Sob profile desde 10/07/2026: o boot travava com GPU a 100% até o timeout
-  # de 600s do warmup. Causa provável IDÊNTICA à do vLLM (all-reduce custom
-  # com GPUs em sockets/domínios PCI distintos — topologia SYS, sem P2P);
-  # retestar no hp-gpu02 com NCCL_P2P_DISABLE=1 antes de descartar.
-  # ⚠️ Para testar com o Qwen3.8 é preciso rebasear o Dockerfile.sglang na
-  # imagem lmsysorg/sglang:qwen38-27b (a v0.5.14 é anterior ao modelo).
-  # Subir com: docker compose stop vllm && docker compose --profile sglang up -d sglang
+  # Engine padrão do ramo qwen4-sglang (04/12/2026): Qwen4-35B-A3B-FP8 com 1M
+  # nativo. Motivos da troca vLLM → SGLang: o vLLM mantém as L40S acordadas
+  # em repouso (~342 W a mais na Sede, nota "Consumo em Repouso" de 10/09) e a
+  # arquitetura Qwen4 (GDN + QSA + N-gram) só foi provada na frota pelo SGLang
+  # (Flash-Next em Boa Vista e no CNPTIA, inclusive nas A100, fora do Hopper).
+  # O hang do TP=2 em 10/07 tinha a mesma causa do vLLM (GPUs em sockets
+  # distintos, sem P2P); este é o primeiro boot do SGLang com o fix do NCCL.
+  # Ada (sm_89) está fora da matriz verificada do cookbook: sem
+  # --qsa-indexer-dtype fp8_e4m3 (exige SM90+) e sem KV NVFP4 (Blackwell).
   sglang:
-    profiles: [sglang]
-    # Build local em cima da -runtime para repor deps Python faltantes
-    # (sgl-project/sglang#29650) — ver Dockerfile.sglang.
-    build:
-      context: .
-      dockerfile: Dockerfile.sglang
-    image: embrapa-io/sglang:v0.5.14-runtime-fix
+    # Tag day-0 do Qwen4 — fixar pelo digest depois do primeiro boot provado.
+    image: ${SGLANG_IMAGE:-lmsysorg/sglang:qwen4}
     runtime: nvidia
     deploy:
       resources:
@@ -29,39 +26,52 @@ services:
       # GPUs em sockets distintos (topologia SYS, sem P2P) — P2P "aparente"
       # trava o primeiro coletivo do TP=2 com GPU a 100%.
       - NCCL_P2P_DISABLE=${NCCL_P2P_DISABLE:-1}
-      # Exigido pelo SGLang para servir contexto acima do derivado do modelo
-      # (262K no Qwen3.8) — usar junto com o override YaRN do .env.
-      - SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=${SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN:-0}
     volumes:
       - ${SGLANG_MODEL_PATH:?defina no .env (cp .env.example .env)}:/model:ro
       - sglang-cache:/root/.cache
     ports:
       - ${PORT_SGLANG:-11435}:30000
+    # --ple-offload-embedding: a tabela de N-gramas (~20,5 GB em FP8) fica na
+    #   RAM do host (256 GB); o automático só liga em BF16 (visto no Flash-Next).
+    # --kv-cache-dtype fp8_e4m3: ~11 KiB/token → ~3 requisições de 1M cheias
+    #   garantidas no pool; os slots acima disso servem tráfego misto.
+    # MTP embutido no checkpoint: NEXTN 3 passos / top-k 1 / 4 tokens (cookbook).
+    # --disable-custom-all-reduce: mesmo motivo do NCCL_P2P_DISABLE.
+    # --cuda-graph-max-bs = slots: graphs maiores nunca rodam e estouram o
+    #   warmup de 600s (visto em 10/07/2026).
     command: >
-      python3 -m sglang.launch_server
+      sglang serve
       --model-path /model
       --host 0.0.0.0
       --port 30000
-      --tensor-parallel-size ${SGLANG_TP_SIZE:-2}
-      --context-length ${SGLANG_CONTEXT_LENGTH:-262144}
+      --tp-size ${SGLANG_TP_SIZE:-2}
+      --context-length ${SGLANG_CONTEXT_LENGTH:-1048576}
       --max-running-requests ${SGLANG_MAX_RUNNING_REQUESTS:-8}
       --cuda-graph-max-bs ${SGLANG_CUDA_GRAPH_MAX_BS:-8}
-      --mem-fraction-static ${SGLANG_MEM_FRACTION:-0.90}
-      --served-model-name ${SGLANG_SERVED_MODEL_NAME:-qwen3.8-27b}
-      --reasoning-parser ${SGLANG_REASONING_PARSER:-qwen3}
-      --tool-call-parser ${SGLANG_TOOL_CALL_PARSER:-qwen3_coder}
+      --mem-fraction-static ${SGLANG_MEM_FRACTION:-0.88}
+      --served-model-name ${SGLANG_SERVED_MODEL_NAME:-qwen4-35b-a3b}
+      --reasoning-parser ${SGLANG_REASONING_PARSER:-qwen4}
+      --tool-call-parser ${SGLANG_TOOL_CALL_PARSER:-qwen4}
+      --kv-cache-dtype ${SGLANG_KV_CACHE_DTYPE:-fp8_e4m3}
+      --ple-offload-embedding
+      --speculative-algorithm NEXTN
+      --speculative-num-steps 3
+      --speculative-eagle-topk 1
+      --speculative-num-draft-tokens 4
+      --disable-custom-all-reduce
       --schedule-policy lpm
-      --enable-mixed-chunk
       --trust-remote-code
       ${SGLANG_EXTRA_ARGS:-}
     restart: unless-stopped
 
-  # Engine padrão desde 10/07/2026 — validado na GTI (03/jul) com Qwen3.6.
-  # Usa a mesma porta do sglang (profile) — os dois não podem rodar juntos.
+  # Reserva: vLLM sob profile, caso o SGLang não suba nesta topologia.
+  # Usa a mesma porta do sglang — os dois não podem rodar juntos. Para usar:
+  #   docker compose stop sglang && docker compose --profile vllm up -d vllm
+  #   e trocar o upstream do nginx.conf para vllm:8000.
+  # A receita oficial usa --kv-cache-dtype nvfp4, que exige Blackwell: aqui fp8.
   vllm:
-    # Tag day-0 do Qwen3.8 (12/08/2026) — a estável v0.27.1 (11/08) é ANTERIOR
-    # ao suporte. Migrar para a próxima estável (≥ v0.27.2) quando sair.
-    image: vllm/vllm-openai:qwen38
+    profiles: [vllm]
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:qwen4}
     runtime: nvidia
     deploy:
       resources:
@@ -75,44 +85,38 @@ services:
     environment:
       - NVIDIA_VISIBLE_DEVICES=${SGLANG_NVIDIA_VISIBLE_DEVICES:-all}
       - VLLM_SLEEP_WHEN_IDLE=1
-      # GPUs em sockets distintos (topologia SYS, sem P2P): sem isso o NCCL
-      # tenta P2P "aparente" e o boot trava no 1º coletivo (10/07/2026).
+      - VLLM_USE_RUST_FRONTEND=1
       - NCCL_P2P_DISABLE=${NCCL_P2P_DISABLE:-1}
     volumes:
       - ${SGLANG_MODEL_PATH:?defina no .env (cp .env.example .env)}:/model:ro
       - vllm-cache:/root/.cache
     ports:
       - ${PORT_SGLANG:-11435}:8000
-    # A imagem já traz ENTRYPOINT que invoca o servidor — fixamos explícito e
-    # o command carrega SÓ os argumentos (repetir "vllm serve" duplica a
-    # invocação). Quantização FP8 é auto-detectada do config.json do modelo.
-    # O --speculative-config ativa a cabeça MTP embutida no checkpoint do
-    # Qwen3.8 (decode ~2× com aceitação ~0,77 em FP8 — recipe oficial do
-    # vLLM). Conferir aceitação real nas métricas
-    # vllm:spec_decode_num_{accepted,draft}_tokens_total.
     entrypoint: ["vllm", "serve"]
     command: >
       /model
       --host 0.0.0.0
       --port 8000
-      --served-model-name ${SGLANG_SERVED_MODEL_NAME:-qwen3.8-27b}
+      --served-model-name ${SGLANG_SERVED_MODEL_NAME:-qwen4-35b-a3b}
       --tensor-parallel-size ${SGLANG_TP_SIZE:-2}
-      --max-model-len ${SGLANG_CONTEXT_LENGTH:-262144}
+      --max-model-len ${SGLANG_CONTEXT_LENGTH:-1048576}
       --max-num-seqs ${SGLANG_MAX_RUNNING_REQUESTS:-8}
-      --gpu-memory-utilization ${SGLANG_MEM_FRACTION:-0.90}
-      --reasoning-parser qwen3
-      --tool-call-parser qwen3_coder
+      --gpu-memory-utilization ${SGLANG_MEM_FRACTION:-0.88}
+      --kv-cache-dtype ${SGLANG_KV_CACHE_DTYPE:-fp8_e4m3}
+      --reasoning-parser qwen4
+      --tool-call-parser qwen4
       --enable-auto-tool-choice
+      --enable-prefix-caching
       --disable-custom-all-reduce
       --trust-remote-code
-      --speculative-config '{"method":"mtp","num_speculative_tokens":3}'
+      --speculative-config '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
       ${VLLM_EXTRA_ARGS:-}
     restart: unless-stopped
 
   ollama:
     image: ollama/ollama
     environment:
-      # Força execução em CPU (embeddings). GPUs ficam dedicadas ao SGLang.
+      # Força execução em CPU (embeddings). GPUs ficam dedicadas ao engine LLM.
       - CUDA_VISIBLE_DEVICES=
       - NVIDIA_VISIBLE_DEVICES=
       # Performance em CPU (2× Xeon 6730P Granite Rapids — 64 cores/128

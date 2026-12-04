@@ -1,5 +1,21 @@
 # LLM Stack — GPU Servers da Sede (hp-gpu01 / hp-gpu02)
 
+> **Ramo `qwen4-sglang` (04/12/2026, em teste no hp-gpu02).** Troca o modelo
+> para **Qwen4-35B-A3B-FP8** (1M nativo, KV FP8, MTP, tabela de N-gramas na RAM)
+> e o engine padrão para o **SGLang**; o vLLM fica no profile `vllm` como
+> reserva. Nome servido: `qwen4-35b-a3b`. Teste lado a lado com a `main`:
+>
+> ```sh
+> git clone -b qwen4-sglang https://github.com/embrapa-io/llm /data/llm-qwen4
+> cd /data/llm-qwen4 && cp /data/llm/.env .env   # depois ajustar o bloco do engine pelo .env.example
+> ./download-model.sh                              # ~60 GB em /data/models/qwen4-35b-a3b-fp8
+> (cd /data/llm && docker compose down)            # libera GPUs e portas 80/11434/11435
+> docker compose up -d                             # nunca ./update.sh aqui: o prune apaga as imagens da main
+> ```
+>
+> Voltar: `docker compose down` aqui e `docker compose up -d` em `/data/llm`.
+> O restante deste README descreve a `main` (Qwen3.8-27B no vLLM).
+
 Stack de inferência LLM dos dois GPU servers "gêmeos" do Data Center da Sede,
 derivada de [embrapa-io/ollama](https://github.com/embrapa-io/ollama) (GPU
 Server da GTI). Os **L40S (Ada, sm_89)** rodam **FP8 nativo + multimodal +
