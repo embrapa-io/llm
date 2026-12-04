@@ -35,7 +35,9 @@ services:
     #   RAM do host (256 GB); o automático só liga em BF16 (visto no Flash-Next).
     # --kv-cache-dtype fp8_e4m3: ~11 KiB/token → ~3 requisições de 1M cheias
     #   garantidas no pool; os slots acima disso servem tráfego misto.
-    # MTP embutido no checkpoint: NEXTN 3 passos / top-k 1 / 4 tokens (cookbook).
+    # MTP embutido no checkpoint: NEXTN 3 passos / top-k 1 / 4 tokens (cookbook). SGLANG_SPECULATIVE_ARGS= (vazio)
+    #   desliga: na imagem qwen4, a captura do grafo de verificação caía nas L40S (kernel CuTe FlashAttentionForwardSm80,
+    #   "unable to compute crd2idx", 04/12/2026).
     # --disable-custom-all-reduce: mesmo motivo do NCCL_P2P_DISABLE.
     # --cuda-graph-max-bs = slots: graphs maiores nunca rodam e estouram o
     #   warmup de 600s (visto em 10/07/2026).
@@ -54,10 +56,7 @@ services:
       --tool-call-parser ${SGLANG_TOOL_CALL_PARSER:-qwen4}
       --kv-cache-dtype ${SGLANG_KV_CACHE_DTYPE:-fp8_e4m3}
       --ple-offload-embedding
-      --speculative-algorithm NEXTN
-      --speculative-num-steps 3
-      --speculative-eagle-topk 1
-      --speculative-num-draft-tokens 4
+      ${SGLANG_SPECULATIVE_ARGS---speculative-algorithm NEXTN --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4}
       --disable-custom-all-reduce
       --schedule-policy lpm
       --trust-remote-code
