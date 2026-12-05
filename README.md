@@ -130,6 +130,7 @@ menores → KV maior) e conferir a aceitação do MTP nas métricas
 |---|---|
 | Chat/visão/tools (OpenAI-compatible) | `http://hp-gpu0X.nuvem.ti.embrapa.br/v1` |
 | Embeddings (API nativa Ollama) | `http://hp-gpu0X.nuvem.ti.embrapa.br/api/embed` |
+| Embeddings (formato OpenAI, servido pelo Ollama) | `http://hp-gpu0X.nuvem.ti.embrapa.br/v1/embeddings` |
 | Engine direto (diagnóstico) | `http://hp-gpu0X.nuvem.ti.embrapa.br:11435/v1` |
 
 A porta 80 é o padrão (URL sem porta, HTTP puro — intranet do DC, sem TLS
@@ -163,10 +164,10 @@ docker compose exec ollama ollama pull embeddinggemma-2:740m   # texto e imagem 
 
 Nada é removido ao entrar modelo novo: algum processo automático pode depender do antigo.
 
-**Embeddings só pela API nativa (`/api/embed`).** O `/v1/*` vai ao motor de chat (vLLM ou
-SGLang), então `/v1/embeddings` falha com qualquer modelo do Ollama («LoRA adapter … was
-requested» no SGLang, `Not Found` no vLLM). Clientes no formato OpenAI (LangChain
-`OpenAIEmbeddings`, credencial OpenAI do n8n) precisam usar o cliente Ollama.
+**Embeddings também no formato OpenAI (`/v1/embeddings`).** Desde 05/12/2026 o nginx manda essa
+rota exata ao Ollama (o resto do `/v1/*` segue no motor de chat). Antes ela caía no vLLM/SGLang e
+falhava com qualquer modelo do Ollama, o que fazia parecer que o `qwen3-embedding` «não funcionava»
+em clientes OpenAI (LangChain `OpenAIEmbeddings`, credencial OpenAI do n8n, SDK).
 
 ## Relógio (NTP)
 
