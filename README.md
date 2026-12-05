@@ -154,6 +154,29 @@ docker compose exec ollama ollama pull bge-m3              # principal (RAG pt-B
 docker compose exec ollama ollama pull qwen3-embedding:0.6b
 docker compose exec ollama ollama pull embeddinggemma:300m
 docker compose exec ollama ollama pull granite-embedding:278m
+docker compose exec ollama ollama pull nomic-embed-text    # mantido a pedido de um colega
+# EmbeddingGemma 2 (05/12/2026; exige Ollama ≥ 0.40): 768 dimensões (MRL até 128), 8K de contexto
+docker compose exec ollama ollama pull embeddinggemma-2:270m   # só texto
+docker compose exec ollama ollama pull embeddinggemma-2:440m   # texto e imagem
+docker compose exec ollama ollama pull embeddinggemma-2:740m   # texto e imagem (latest)
+```
+
+Nada é removido ao entrar modelo novo: algum processo automático pode depender do antigo.
+
+**Embeddings só pela API nativa (`/api/embed`).** O `/v1/*` vai ao motor de chat (vLLM ou
+SGLang), então `/v1/embeddings` falha com qualquer modelo do Ollama («LoRA adapter … was
+requested» no SGLang, `Not Found` no vLLM). Clientes no formato OpenAI (LangChain
+`OpenAIEmbeddings`, credencial OpenAI do n8n) precisam usar o cliente Ollama.
+
+## Relógio (NTP)
+
+O Ubuntu 26.04 vem com o chrony apontado para os servidores NTS da Canonical, bloqueados na
+nuvem da Sede: o relógio deriva sem aviso (110 s e 189 s em 05/12/2026). Usar o NTP interno:
+
+```bash
+echo "server 192.168.183.254 iburst" | sudo tee /etc/chrony/sources.d/sede.sources
+sudo mv /etc/chrony/sources.d/ubuntu-ntp-pools.sources{,.disabled}
+sudo systemctl restart chrony && chronyc tracking   # Reference ID = fw-int.nuvem.ti.embrapa.br
 ```
 
 ## Operação
